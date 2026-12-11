@@ -84,6 +84,7 @@ class TokenUpdate(BaseModel):
 
 class OneTimeLinkCreate(BaseModel):
     name: str = Field(max_length=255)
+    description: str | None = Field(default=None, max_length=500)
     expires_in_hours: int = Field(default=168, ge=1, le=8760)  # default 7 days
     notify_on_open: bool = False
     notify_title: str | None = Field(default=None, max_length=500)
@@ -96,6 +97,7 @@ class OneTimeLinkResponse(BaseModel):
 
     id: str
     name: str
+    description: str | None
     notify_on_open: bool
     notify_title: str | None
     notify_message: str | None
@@ -103,10 +105,16 @@ class OneTimeLinkResponse(BaseModel):
     created_at: datetime
     expires_at: datetime
     redeemed_at: datetime | None
+    clicks_remaining: int
+    revoked_at: datetime | None
 
 
 class OneTimeLinkCreatedResponse(OneTimeLinkResponse):
     url: str  # full shareable URL; the secret is shown only this once
+
+
+class OneTimeLinkTopUp(BaseModel):
+    clicks: int = Field(default=1, ge=1, le=100)
 
 
 # --- Push (UnifiedPush) ---

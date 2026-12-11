@@ -12,12 +12,15 @@
       {% if state == "success" %}
         <h1>Link opened</h1>
         <p>This one-time link has been used. You can close this page.</p>
-      {% elif state == "already_used" %}
+      {% elif state in ("revoked", "already_used", "expired") %}
+        {% if state == "revoked" %}
+        <h1>Link revoked</h1>
+        {% elif state == "already_used" %}
         <h1>Link already used</h1>
-        <p>This one-time link has already been opened. You can close this page.</p>
-      {% elif state == "expired" %}
+        {% else %}
         <h1>Link expired</h1>
-        <p>This one-time link is no longer valid. You can close this page.</p>
+        {% endif %}
+        <p>This link is not valid anymore. Please reach out to Rafa by other means.</p>
       {% elif state == "not_found" %}
         <h1>Link not found</h1>
         <p>This link does not exist. You can close this page.</p>

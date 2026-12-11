@@ -120,6 +120,10 @@
         <button type="submit" class="btn btn-primary">Create link</button>
       </div>
     </div>
+    <div class="form-group onetime-description">
+      <label for="onetime-description">Short description (optional)</label>
+      <textarea id="onetime-description" name="description" maxlength="500" rows="2" placeholder="e.g. Wi-Fi password for Alice's visit — shown only to you"></textarea>
+    </div>
     <div class="form-group onetime-notify-toggle">
       <label class="checkbox-label" for="onetime-notify">
         <input type="checkbox" id="onetime-notify" name="notify_on_open" onchange="toggleOnetimeNotifyOptions()">
@@ -163,7 +167,7 @@
     <thead>
       <tr>
         <th>Name</th>
-        <th>Notify on open</th>
+        <th>Clicks left</th>
         <th>Status</th>
         <th>Created</th>
         <th>Expires</th>
@@ -172,18 +176,20 @@
     </thead>
     <tbody id="onetime-list">
       {% for l in links %}
-      <tr data-link-id="{{ l.id }}">
-        <td class="token-name">{{ l.name }}</td>
-        <td>
-          {% if l.notify_on_open %}
-          <span class="scope-badge">Yes</span>
-          {% else %}
-          <span class="muted">No</span>
+      {% set active = not l.revoked_at and l.clicks_remaining != 0 and l.expires_at >= now %}
+      <tr data-link-id="{{ l.id }}"{% if not active %} class="muted-row"{% endif %}>
+        <td class="token-name">
+          {{ l.name }}
+          {% if l.description %}
+          <div class="muted">{{ l.description }}</div>
           {% endif %}
         </td>
+        <td>{{ l.clicks_remaining }}</td>
         <td>
-          {% if l.redeemed_at %}
-          <span class="link-status used">Used</span>
+          {% if l.revoked_at %}
+          <span class="link-status revoked">Revoked</span>
+          {% elif l.clicks_remaining == 0 %}
+          <span class="link-status exhausted">Exhausted</span>
           {% elif l.expires_at < now %}
           <span class="link-status expired">Expired</span>
           {% else %}
@@ -193,6 +199,9 @@
         <td><time datetime="{{ l.created_at }}">{{ l.created_at.strftime('%b %d, %Y') }}</time></td>
         <td><time datetime="{{ l.expires_at }}">{{ l.expires_at.strftime('%b %d, %Y %H:%M') }}</time></td>
         <td>
+          {% if active %}
+          <button class="btn btn-small" onclick="topUpOnetimeLink('{{ l.id }}')">+1 click</button>
+          {% endif %}
           <button class="btn btn-small btn-danger" data-name="{{ l.name }}" onclick="revokeOnetimeLink('{{ l.id }}', this.dataset.name)">Revoke</button>
         </td>
       </tr>

@@ -1,9 +1,11 @@
-"""One-time secret links: create/list/revoke (authenticated) and redemption (GET /l/{secret}).
+"""One-time secret links: create/list/top-up/revoke (authenticated) and redemption
+(GET /l/{secret}).
 
 Redemption is unauthenticated — the secret in the URL is the only credential. See
 DESIGN_onetime.md for the claim/rate-limit/content-negotiation contract.
 """
 
+import asyncio
 import secrets
 import time
 from collections import deque
@@ -17,6 +19,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app import analytics
 from app.auth import generate_api_token, lookup_hash, require_scope
 from app.config import Settings, get_settings
 from app.database import get_db
@@ -27,6 +30,7 @@ from app.schemas import (
     OneTimeLinkCreate,
     OneTimeLinkCreatedResponse,
     OneTimeLinkResponse,
+    OneTimeLinkTopUp,
 )
 
 if TYPE_CHECKING:
@@ -49,9 +53,22 @@ _STATE_STATUS: dict[str, int] = {
     "success": 200,
     "already_used": 410,
     "expired": 410,
+    "revoked": 410,
     "not_found": 404,
     "rate_limited": 429,
 }
+
+# Shared sentence for the three invalid states (revoked/already_used/expired); the same
+# text is hardcoded in templates/onetime_result.html.
+INVALID_LINK_MESSAGE = "This link is not valid anymore. Please reach out to Rafa by other means."
+_INVALID_STATES = frozenset({"revoked", "already_used", "expired"})
+
+# Strong refs to fire-and-forget analytics tasks so they aren't GC'd mid-flight.
+_analytics_tasks: set[asyncio.Task[None]] = set()
+# Global cap on pending analytics sends: the per-IP limiter is bypassable by source-IP
+# rotation, so bound outbound amplification process-wide (structlog stays the source of
+# truth; dropped sends only lose the Umami copy). See SECURITY_REVIEW_topup.md M1.
+_ANALYTICS_MAX_PENDING = 50
 
 
 # --- Authenticated CRUD ---
@@ -68,6 +85,7 @@ async def create_onetime_link(
     link = OneTimeLink(
         user_id=user.id,
         name=payload.name,
+        description=payload.description,
         secret_lookup=lookup_hash(secret),
         notify_on_open=payload.notify_on_open,
         notify_title=payload.notify_title,
@@ -103,20 +121,85 @@ async def list_onetime_links(
     return [OneTimeLinkResponse.model_validate(link) for link in result.scalars().all()]
 
 
+@router.post("/{link_id}/topup", response_model=OneTimeLinkResponse)
+async def topup_onetime_link(
+    link_id: str,
+    payload: OneTimeLinkTopUp | None = None,
+    user: User = Depends(require_scope(Permission.manage_onetime_links)),
+    db: AsyncSession = Depends(get_db),
+) -> OneTimeLinkResponse:
+    """Add clicks to an owned, non-revoked, non-expired link. Exhausted links can be
+    topped up (resurrected); revoked/expired links get 410, missing/not-owned get 404."""
+    clicks = payload.clicks if payload is not None else 1
+    now = datetime.now(UTC).replace(tzinfo=None)
+    # Atomic conditional increment: the WHERE clause is the DB-level guard.
+    claim = cast(
+        "CursorResult[Any]",
+        await db.execute(
+            update(OneTimeLink)
+            .where(
+                OneTimeLink.id == link_id,
+                OneTimeLink.user_id == user.id,
+                OneTimeLink.revoked_at.is_(None),
+                OneTimeLink.expires_at > now,
+            )
+            .values(clicks_remaining=OneTimeLink.clicks_remaining + clicks)
+        ),
+    )
+    await db.commit()
+
+    if claim.rowcount == 0:
+        result = await db.execute(
+            select(OneTimeLink).where(OneTimeLink.id == link_id, OneTimeLink.user_id == user.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="One-time link not found")
+        raise HTTPException(status_code=410, detail="One-time link is revoked or expired")
+
+    # rowcount == 1: re-SELECT the owned row for the updated balance.
+    result = await db.execute(
+        select(OneTimeLink).where(OneTimeLink.id == link_id, OneTimeLink.user_id == user.id)
+    )
+    link = result.scalar_one()
+    log.info(
+        "onetime_link_topped_up",
+        link_id=link_id,
+        user_id=user.id,
+        clicks=clicks,
+        clicks_remaining=link.clicks_remaining,
+    )
+    return OneTimeLinkResponse.model_validate(link)
+
+
 @router.delete("/{link_id}", status_code=204)
 async def revoke_onetime_link(
     link_id: str,
     user: User = Depends(require_scope(Permission.manage_onetime_links)),
     db: AsyncSession = Depends(get_db),
 ) -> None:
-    result = await db.execute(
-        select(OneTimeLink).where(OneTimeLink.id == link_id, OneTimeLink.user_id == user.id)
+    """Soft revoke: stamp revoked_at, keep the row for invalid-open attribution.
+    Idempotent — an already-revoked owned link stays 204 with revoked_at unchanged."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    claim = cast(
+        "CursorResult[Any]",
+        await db.execute(
+            update(OneTimeLink)
+            .where(
+                OneTimeLink.id == link_id,
+                OneTimeLink.user_id == user.id,
+                OneTimeLink.revoked_at.is_(None),
+            )
+            .values(revoked_at=now)
+        ),
     )
-    link = result.scalar_one_or_none()
-    if link is None:
-        raise HTTPException(status_code=404, detail="One-time link not found")
-    await db.delete(link)
     await db.commit()
+    if claim.rowcount == 0:
+        result = await db.execute(
+            select(OneTimeLink).where(OneTimeLink.id == link_id, OneTimeLink.user_id == user.id)
+        )
+        if result.scalar_one_or_none() is None:
+            raise HTTPException(status_code=404, detail="One-time link not found")
+        # Already revoked: idempotent 204, revoked_at left unchanged.
     log.info("onetime_link_revoked", link_id=link_id, user_id=user.id)
 
 
@@ -155,7 +238,46 @@ def _redeem_response(request: Request, state: str) -> Response:
             {"state": state},
             status_code=status_code,
         )
-    return JSONResponse({"status": state}, status_code=status_code)
+    body: dict[str, str] = {"status": state}
+    if state in _INVALID_STATES:
+        body["message"] = INVALID_LINK_MESSAGE
+    return JSONResponse(body, status_code=status_code)
+
+
+def _record_invalid_open(request: Request, row: OneTimeLink, state: str, ip: str) -> None:
+    """Log + fire-and-forget analytics for an invalid open of an existing link.
+
+    Never includes the secret or its hash — the URL sent to analytics is redacted.
+    """
+    log.warning(
+        "onetime_invalid_open",
+        link_id=row.id,
+        user_id=row.user_id,
+        link_name=row.name,
+        state=state,
+        ip=ip,
+    )
+    if len(_analytics_tasks) >= _ANALYTICS_MAX_PENDING:
+        log.warning("analytics_send_dropped", link_id=row.id, state=state)
+        return
+    task = asyncio.create_task(
+        analytics.track_event(
+            "onetime-invalid-open",
+            {"state": state, "link_id": row.id, "link_name": row.name},
+            url="/l/[redacted]",
+            ip=ip,
+            user_agent=request.headers.get("user-agent"),
+        )
+    )
+    _analytics_tasks.add(task)
+    task.add_done_callback(_analytics_tasks.discard)
+
+
+async def drain_analytics_tasks(timeout: float = 6.0) -> None:
+    """Await pending analytics sends on shutdown so events aren't lost (review L1)."""
+    pending = set(_analytics_tasks)
+    if pending:
+        await asyncio.wait(pending, timeout=timeout)
 
 
 async def _notify_creator(db: AsyncSession, link: OneTimeLink) -> None:
@@ -171,7 +293,9 @@ async def _notify_creator(db: AsyncSession, link: OneTimeLink) -> None:
             user,
             NotificationCreate(
                 title=link.notify_title or f"Link opened: {link.name}",
-                message=link.notify_message,
+                message=link.notify_message
+                or link.description
+                or f'The link "{link.name}" was opened.',
                 priority=link.notify_priority,
                 source="onetime-link",
             ),
@@ -194,17 +318,18 @@ async def redeem_onetime_link(
     lookup = lookup_hash(secret)
     now = datetime.now(UTC).replace(tzinfo=None)
     # Atomic claim: the conditional UPDATE is the DB-level guard, so concurrent GETs
-    # yield exactly one winner (rowcount == 1).
+    # can never over-redeem the click balance (rowcount == 1 wins).
     claim = cast(
         "CursorResult[Any]",
         await db.execute(
             update(OneTimeLink)
             .where(
                 OneTimeLink.secret_lookup == lookup,
-                OneTimeLink.redeemed_at.is_(None),
+                OneTimeLink.clicks_remaining > 0,
+                OneTimeLink.revoked_at.is_(None),
                 OneTimeLink.expires_at > now,
             )
-            .values(redeemed_at=now)
+            .values(clicks_remaining=OneTimeLink.clicks_remaining - 1, redeemed_at=now)
         ),
     )
     await db.commit()
@@ -221,9 +346,12 @@ async def redeem_onetime_link(
     result = await db.execute(select(OneTimeLink).where(OneTimeLink.secret_lookup == lookup))
     row = result.scalar_one_or_none()
     if row is None:
-        state = "not_found"
-    elif row.redeemed_at is not None:
+        return _redeem_response(request, "not_found")
+    if row.revoked_at is not None:
+        state = "revoked"
+    elif row.clicks_remaining == 0:
         state = "already_used"
     else:
         state = "expired"
+    _record_invalid_open(request, row, state, ip)
     return _redeem_response(request, state)

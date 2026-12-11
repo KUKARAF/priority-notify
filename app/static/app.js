@@ -333,12 +333,13 @@ function toggleOnetimeNotifyOptions() {
 async function createOnetimeLink(e) {
   e.preventDefault();
   const name = document.getElementById('onetime-name').value;
+  const description = document.getElementById('onetime-description').value || null;
   const expires_in_hours = parseInt(document.getElementById('onetime-expiry').value, 10) || 168;
   const notify_on_open = document.getElementById('onetime-notify').checked;
   const notify_message = document.getElementById('onetime-message').value || null;
   const notify_priority = document.getElementById('onetime-priority').value;
 
-  const body = { name, expires_in_hours, notify_on_open };
+  const body = { name, description, expires_in_hours, notify_on_open };
   if (notify_on_open) {
     body.notify_message = notify_message;
     body.notify_priority = notify_priority;
@@ -380,12 +381,20 @@ function dismissOnetimeLink() {
   location.reload();
 }
 
+async function topUpOnetimeLink(id) {
+  const resp = await fetch(`/api/onetime-links/${id}/topup`, { method: 'POST' });
+  if (resp.ok) {
+    location.reload();
+  } else {
+    alert('Failed to top up one-time link');
+  }
+}
+
 async function revokeOnetimeLink(id, name) {
   if (!confirm(`Revoke one-time link "${name}"? The URL will stop working immediately.`)) return;
   const resp = await fetch(`/api/onetime-links/${id}`, { method: 'DELETE' });
   if (resp.ok) {
-    const row = document.querySelector(`tr[data-link-id="${id}"]`);
-    if (row) row.remove();
+    location.reload();
   }
 }
 

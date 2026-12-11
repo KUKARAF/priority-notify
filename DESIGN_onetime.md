@@ -154,3 +154,189 @@ Model `OneTimeLink` (`one_time_links` table, scaffolded in models.py):
   module-level; `tests/conftest.py` has an autouse fixture resetting it between tests.
 - Alembic revision `a9c3e7f1b2d4` (schema only) verified with upgrade → `alembic check`
   (no drift) → downgrade → upgrade on a scratch SQLite DB.
+
+## 6. Extension: click balance, top-ups, descriptions, soft revoke, invalid-open analytics
+
+Shared contract for the extension workstreams (A backend, B analytics, C GUI, D tests).
+Everything below is decided — implement to this contract, do not renegotiate.
+
+### 6.1 Schema (workstream A)
+
+`OneTimeLink` gains three columns (model in `app/models.py`):
+
+```python
+description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+clicks_remaining: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+```
+
+- `redeemed_at` keeps its column but now means **last successful redemption** — set on
+  every successful claim, not just the first.
+- A link is redeemable while `clicks_remaining > 0 AND revoked_at IS NULL AND expires_at > now`.
+- Exhausted (`clicks_remaining == 0`) and revoked rows are **never deleted** — they must stay
+  detectable for invalid-open analytics.
+- Creation always starts at 1 click; `OneTimeLinkCreate` accepts NO initial click count.
+
+Pydantic (`app/schemas.py`, one-time section):
+- `OneTimeLinkCreate` gains `description: str | None = Field(default=None, max_length=500)`.
+- `OneTimeLinkResponse` gains `description: str | None`, `clicks_remaining: int`,
+  `revoked_at: datetime | None` (all `from_attributes`).
+- New `OneTimeLinkTopUp(BaseModel)`: `clicks: int = Field(default=1, ge=1, le=100)`.
+
+### 6.2 Endpoints (workstream A, `app/routes/onetime.py`)
+
+| Method | Path | Auth | Notes |
+|---|---|---|---|
+| POST | `/api/onetime-links/{link_id}/topup` | `require_scope(Permission.manage_onetime_links)` | body optional `OneTimeLinkTopUp` (`payload: OneTimeLinkTopUp \| None = None`; absent/`{}` → 1 click). 200 → updated `OneTimeLinkResponse`. 404 missing/not owned. **410** if revoked or expired (chosen over 409; detail `"One-time link is revoked or expired"`). Topping up an *exhausted* link is allowed and resurrects it. |
+| DELETE | `/api/onetime-links/{link_id}` | same | **soft revoke**: sets `revoked_at = now` (naive UTC), keeps 204 + path. Idempotent: already-revoked owned link → 204, `revoked_at` unchanged. 404 missing/not owned. |
+
+- Topup is one atomic conditional UPDATE:
+  `UPDATE one_time_links SET clicks_remaining = clicks_remaining + :n
+   WHERE id = :id AND user_id = :uid AND revoked_at IS NULL AND expires_at > :now`.
+  `rowcount == 0` → SELECT to classify 404 vs 410. On success re-SELECT the owned row and
+  return `OneTimeLinkResponse.model_validate(row)`. Log
+  `onetime_link_topped_up` (link_id, user_id, clicks, clicks_remaining=new balance).
+- Redeem claim becomes:
+  `UPDATE one_time_links SET clicks_remaining = clicks_remaining - 1, redeemed_at = :now
+   WHERE secret_lookup = :h AND clicks_remaining > 0 AND revoked_at IS NULL AND expires_at > :now`.
+  `rowcount == 1` wins; concurrent GETs can never over-redeem. Success path (notify, etc.)
+  unchanged except the message fallback below.
+- `rowcount == 0` classification (SELECT by lookup), in this priority order:
+  no row → `not_found` (404); `revoked_at` set → `revoked` (410);
+  `clicks_remaining == 0` → `already_used` (410); else → `expired` (410).
+- Notify-on-open message fallback: `link.notify_message or link.description or
+  f'The link "{link.name}" was opened.'`. Title stays
+  `link.notify_title or f"Link opened: {link.name}"`.
+- List endpoint unchanged in shape but now returns ALL own links incl. exhausted/revoked.
+- Rate limiter untouched.
+
+### 6.3 Invalid-open handling + analytics contract
+
+Exact shared sentence (constant `INVALID_LINK_MESSAGE` in `app/routes/onetime.py`, and
+hardcoded in the template):
+
+> This link is not valid anymore. Please reach out to Rafa by other means.
+
+For the three invalid states `revoked` / `already_used` / `expired` (existing row found):
+1. `log.warning("onetime_invalid_open", link_id=row.id, user_id=row.user_id,
+   link_name=row.name, state=state, ip=ip)` — NEVER the secret or its hash.
+2. Fire-and-forget Umami event (workstream B module, wired by A):
+
+```python
+# app/routes/onetime.py
+from app import analytics
+
+_analytics_tasks: set[asyncio.Task[None]] = set()  # keep strong refs so tasks aren't GC'd
+
+task = asyncio.create_task(
+    analytics.track_event(
+        "onetime-invalid-open",
+        {"state": state, "link_id": row.id, "link_name": row.name},
+        url="/l/[redacted]",
+        ip=ip,
+        user_agent=request.headers.get("user-agent"),
+    )
+)
+_analytics_tasks.add(task)
+task.add_done_callback(_analytics_tasks.discard)
+```
+
+Call it via the module attribute (`analytics.track_event`) so tests can monkeypatch
+`app.analytics.track_event`. `track_event` itself never raises. Because the task is
+fire-and-forget, **tests must `await asyncio.sleep(0)` after the HTTP response** before
+asserting the spy was called.
+
+3. JSON response for the three invalid states: `{"status": state, "message": INVALID_LINK_MESSAGE}`.
+   `not_found` / `rate_limited` / `success` keep `{"status": state}` only.
+   `not_found` fires NO analytics (nothing to attribute); `rate_limited` unchanged.
+4. HTML (`onetime_result.html`, workstream C): one shared block for the three states with
+   the exact sentence above; small state-specific headings "Link revoked" /
+   "Link already used" / "Link expired". `success` / `not_found` / `rate_limited` blocks unchanged.
+
+### 6.4 Analytics module (workstream B)
+
+`app/config.py` Settings gains:
+```python
+UMAMI_URL: str = "https://analytics.osmosis.page"
+UMAMI_WEBSITE_ID: str = "a5646329-cbd5-4703-a0b0-95e4a492fed9"
+UMAMI_ENABLED: bool = True
+```
+
+New `app/analytics.py`:
+```python
+async def track_event(
+    name: str,
+    data: dict[str, str | int],
+    url: str,
+    ip: str | None,
+    user_agent: str | None = None,
+) -> None:
+```
+- Reads `get_settings()` at call time. If `not settings.UMAMI_ENABLED` or
+  `not settings.UMAMI_WEBSITE_ID` → return silently (the structlog event in the caller
+  still fires).
+- POST `{UMAMI_URL.rstrip('/')}/api/send` with `httpx.AsyncClient(timeout=5)`, body:
+  `{"type": "event", "payload": {"website": settings.UMAMI_WEBSITE_ID,
+  "hostname": urlparse(settings.public_url).hostname, "url": url, "name": name,
+  "data": data, "screen": "1920x1080", "language": "en-US"}}`.
+- Headers: pass through the opener's `User-Agent` when given (Umami filters bot UAs;
+  structlog is the source of truth). NO `X-Forwarded-For` — never spoof client IPs.
+  `ip` is accepted for logging only, never sent to Umami.
+- `url` is always the redacted path (`"/l/[redacted]"`); `data` carries only
+  state/link_id/link_name. No secret material anywhere.
+- Wrap EVERYTHING in try/except: any failure (connect error, timeout, non-2xx) →
+  `log.warning("analytics_send_failed", ...)` (may include ip/error, never secrets) and return.
+  The function must never raise and never block the redemption response.
+
+Test isolation (already added by coordinator to `tests/conftest.py`): autouse fixture
+sets env `UMAMI_ENABLED=false` and clears the `get_settings` cache around every test, so
+the suite never hits the network. Analytics tests that exercise sending monkeypatch
+httpx or re-enable settings explicitly.
+
+### 6.5 Migration + startup fallback (workstream A)
+
+- Alembic revision `c7e2a9d4f6b1` (`down_revision = "a9c3e7f1b2d4"`),
+  `batch_alter_table("one_time_links")` adds: `description` String(500) nullable,
+  `clicks_remaining` Integer nullable=False server_default='1', `revoked_at` DateTime nullable.
+  After adding `clicks_remaining`, the migration ALSO runs the legacy backfill
+  `UPDATE one_time_links SET clicks_remaining = CASE WHEN redeemed_at IS NULL THEN 1 ELSE 0 END`
+  so alembic-managed DBs don't resurrect already-redeemed links. Downgrade drops the three columns.
+- `app/database.py` gains `ensure_onetime_link_columns(conn: AsyncConnection)`: idempotent
+  `PRAGMA table_info(one_time_links)`; ALTER TABLE ADD COLUMN for each missing column
+  (`clicks_remaining INTEGER NOT NULL DEFAULT 1`); the CASE backfill runs ONLY when the
+  `clicks_remaining` column was just added (never resets live balances on later startups).
+  Called from `app/main.py` lifespan after `create_all`, next to `backfill_token_permissions`.
+
+### 6.6 GUI (workstream C)
+
+Files: `app/templates/tokens.html`, `app/templates/onetime_result.html`,
+`app/static/app.js`, `app/static/style.css`. `frontend.py` needs no change (it already
+passes all own links + `now`).
+
+- Create form: optional "Short description" textarea `id="onetime-description"`,
+  `maxlength="500"`, under the name field. `createOnetimeLink` sends
+  `description: value || null`. Copy-URL-at-creation flow unchanged.
+- Manage table columns: Name (description as muted second line), Clicks left, Status,
+  Created, Expires, Actions. Status precedence (Jinja): `revoked_at` → Revoked;
+  `clicks_remaining == 0` → Exhausted; `expires_at < now` → Expired; else Active.
+  Badge classes `link-status revoked|exhausted|expired|active` (add the two new CSS rules
+  next to the existing `.link-status.*`). Revoked/exhausted/expired rows get a muted row
+  class; only Active rows get the "+1 click" button.
+- Actions: `topUpOnetimeLink(id)` → POST `/api/onetime-links/{id}/topup` (no body),
+  then `location.reload()` on success (matches existing reload patterns). Trash button
+  keeps `revokeOnetimeLink(id, name)` with `confirm()`, but on success `location.reload()`
+  (row stays, rendered revoked) instead of removing the row.
+- All user strings via Jinja autoescape / `textContent` — never `|safe`.
+
+### 6.7 File ownership (extension)
+
+- **A — backend**: `app/models.py`, one-time schemas + `OneTimeLinkTopUp` in `app/schemas.py`,
+  `app/routes/onetime.py`, `app/database.py`, `app/main.py`, new alembic revision.
+- **B — analytics**: `app/analytics.py`, `app/config.py`, `tests/test_analytics.py`
+  (module-level tests only; invalid-open wiring tests belong to D).
+- **C — GUI**: `app/templates/tokens.html`, `app/templates/onetime_result.html`,
+  `app/static/app.js`, `app/static/style.css`.
+- **D — tests**: everything else under `tests/` (after A/B/C land), incl. updating
+  existing assertions broken by the new contract (exact-equality JSON checks,
+  `message is None` default-notification check, delete-removes-row checks).
+- Coordinator already owns: this file, the `tests/conftest.py` analytics-disable fixture.

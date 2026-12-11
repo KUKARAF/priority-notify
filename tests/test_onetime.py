@@ -1,4 +1,6 @@
-"""One-time links: CRUD permissions, single-use redemption, expiry, notify-on-open, limits."""
+"""One-time links: CRUD permissions, redemption, expiry, notify-on-open, limits.
+Extension behavior (balances, top-ups, soft revoke, analytics) lives in
+test_onetime_extension.py."""
 
 import asyncio
 import time
@@ -211,7 +213,7 @@ async def test_list_newest_first(
 
 
 async def test_delete_revokes_link(
-    client: AsyncClient, test_user: User, session_cookie: str
+    client: AsyncClient, test_user: User, session_cookie: str, db: AsyncSession
 ) -> None:
     data = await _create_link(client, session_cookie)
     secret = _secret(data)
@@ -220,12 +222,17 @@ async def test_delete_revokes_link(
     )
     assert resp.status_code == 204
 
-    # The secret no longer resolves.
+    # Soft revoke: the secret still resolves, but to a revoked link.
     resp = await client.get(f"/l/{secret}")
-    assert resp.status_code == 404
-    assert resp.json() == {"status": "not_found"}
+    assert resp.status_code == 410
+    assert resp.json() == {"status": "revoked", "message": onetime.INVALID_LINK_MESSAGE}
+    # The row is kept (for invalid-open attribution) and stays listed with revoked_at set.
+    row = await _get_link(db, data["id"])
+    assert row.revoked_at is not None
     listed = await client.get("/api/onetime-links/", cookies={"session": session_cookie})
-    assert listed.json() == []
+    items = listed.json()
+    assert [item["id"] for item in items] == [data["id"]]
+    assert items[0]["revoked_at"] is not None
 
 
 async def test_delete_foreign_or_missing_link_404(
@@ -280,10 +287,11 @@ async def test_redemption_single_use(
 
     resp = await client.get(f"/l/{secret}")
     assert resp.status_code == 410
-    assert resp.json() == {"status": "already_used"}
+    assert resp.json() == {"status": "already_used", "message": onetime.INVALID_LINK_MESSAGE}
 
     row = await _get_link(db, data["id"])
     assert row.redeemed_at is not None
+    assert row.clicks_remaining == 0
 
 
 async def test_concurrent_redemptions_exactly_one_winner(
@@ -300,7 +308,10 @@ async def test_concurrent_redemptions_exactly_one_winner(
         if resp.status_code == 200:
             assert resp.json() == {"status": "success"}
         else:
-            assert resp.json() == {"status": "already_used"}
+            assert resp.json() == {
+                "status": "already_used",
+                "message": onetime.INVALID_LINK_MESSAGE,
+            }
 
 
 async def test_unknown_secret_404(client: AsyncClient) -> None:
@@ -322,7 +333,7 @@ async def test_expired_link_410(
 
     resp = await client.get(f"/l/{_secret(data)}")
     assert resp.status_code == 410
-    assert resp.json() == {"status": "expired"}
+    assert resp.json() == {"status": "expired", "message": onetime.INVALID_LINK_MESSAGE}
     # An expired link is not claimed.
     await db.refresh(row)
     assert row.redeemed_at is None
@@ -349,7 +360,7 @@ async def test_notify_on_open_creates_default_notification(
     assert len(notes) == 1
     note = notes[0]
     assert note.title == "Link opened: Doorbell"
-    assert note.message is None
+    assert note.message == 'The link "Doorbell" was opened.'
     assert note.priority == Priority.low
     assert note.source == "onetime-link"
     assert note.status == Status.unread
@@ -441,7 +452,9 @@ async def test_html_already_used_page(
     assert resp.status_code == 410
     assert resp.headers["content-type"].startswith("text/html")
     assert "Link already used" in resp.text
+    assert onetime.INVALID_LINK_MESSAGE in resp.text
     assert "SecretName" not in resp.text
+    assert secret not in resp.text
 
 
 async def test_html_expired_page(
@@ -454,7 +467,9 @@ async def test_html_expired_page(
     resp = await client.get(f"/l/{_secret(data)}", headers={"Accept": "text/html"})
     assert resp.status_code == 410
     assert "Link expired" in resp.text
+    assert onetime.INVALID_LINK_MESSAGE in resp.text
     assert "SecretName" not in resp.text
+    assert _secret(data) not in resp.text
 
 
 async def test_html_not_found_page(client: AsyncClient) -> None:

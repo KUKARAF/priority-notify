@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, Text, func
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, Integer, String, Text, func, text
 from sqlalchemy.dialects.sqlite import JSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -175,11 +175,14 @@ class PushDevice(Base):
 
 
 class OneTimeLink(Base):
-    """A secret URL redeemable exactly once via unauthenticated GET /l/{secret}.
+    """A secret URL redeemable a limited number of times via unauthenticated GET /l/{secret}.
 
     Only the SHA-256 of the secret is stored (see auth.lookup_hash); the full URL is
-    shown once at creation. Redemption claims the row with a conditional UPDATE on
-    redeemed_at IS NULL so concurrent GETs succeed exactly once.
+    shown once at creation. Each redemption decrements clicks_remaining with a
+    conditional UPDATE (clicks_remaining > 0 AND revoked_at IS NULL AND expires_at > now)
+    so concurrent GETs can never over-redeem. redeemed_at records the last successful
+    redemption. revoked_at marks a soft revoke; exhausted and revoked rows are kept so
+    invalid opens stay attributable.
     """
 
     __tablename__ = "one_time_links"
@@ -195,6 +198,9 @@ class OneTimeLink(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     redeemed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    description: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    clicks_remaining: Mapped[int] = mapped_column(Integer, default=1, server_default=text("1"))
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship()
 

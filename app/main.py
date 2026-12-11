@@ -8,7 +8,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app.config import get_settings
-from app.database import backfill_token_permissions, engine
+from app.database import backfill_token_permissions, engine, ensure_onetime_link_columns
 from app.models import Base
 from app.routes import auth, frontend, mcp, notifications, oauth, onetime, push, tokens
 
@@ -36,8 +36,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await backfill_token_permissions(conn)
+        await ensure_onetime_link_columns(conn)
     log.info("database_ready")
     yield
+    await onetime.drain_analytics_tasks()
     await engine.dispose()
 
 

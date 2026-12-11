@@ -33,6 +33,11 @@ class Settings(BaseSettings):
     # redirect_uris may point at (list localhost/127.0.0.1 to allow native loopback clients).
     OAUTH_DCR_ALLOWED_REDIRECT_HOSTS: str = ""
 
+    # Umami analytics for invalid one-time-link opens (see DESIGN_onetime.md §6.4).
+    UMAMI_URL: str = "https://analytics.osmosis.page"
+    UMAMI_WEBSITE_ID: str = "a5646329-cbd5-4703-a0b0-95e4a492fed9"
+    UMAMI_ENABLED: bool = True
+
     @property
     def allowed_hosts_list(self) -> list[str]:
         return [h.strip() for h in self.ALLOWED_HOSTS.split(",") if h.strip()]

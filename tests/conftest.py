@@ -85,6 +85,17 @@ def reset_onetime_rate_limit() -> Iterator[None]:
     onetime._redeem_attempts.clear()
 
 
+@pytest.fixture(autouse=True)
+def disable_analytics(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Never send real Umami events from the test suite (see DESIGN_onetime.md §6.4)."""
+    from app.config import get_settings
+
+    monkeypatch.setenv("UMAMI_ENABLED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
 @pytest.fixture
 async def client() -> AsyncGenerator[AsyncClient]:
     from app.main import app
