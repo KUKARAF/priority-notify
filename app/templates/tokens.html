@@ -22,14 +22,17 @@
           <option value="other" selected>Other</option>
         </select>
       </div>
-      <div class="form-group">
-        <label for="token-scope">Permissions</label>
-        <select id="token-scope" name="scope">
-          <option value="write" selected>Write only (send)</option>
-          <option value="read">Read only</option>
-          <option value="delete">Delete only</option>
-          <option value="full">Full access (not recommended)</option>
-        </select>
+      <div class="form-group permission-picker">
+        <label for="token-permissions-input">Permissions</label>
+        <div id="selected-permissions" class="permission-pills"></div>
+        <div class="picker-wrap">
+          <input type="text" id="token-permissions-input" placeholder="Type to add permissions…" autocomplete="off">
+          <ul id="permission-dropdown" class="permission-dropdown" style="display:none;">
+            {% for opt in permission_options %}
+            <li class="permission-option" data-value="{{ opt.value }}" data-label="{{ opt.label }}">{{ opt.label }}</li>
+            {% endfor %}
+          </ul>
+        </div>
       </div>
       <div class="form-group form-action">
         <button type="submit" class="btn btn-primary">Create token</button>
@@ -68,7 +71,13 @@
       <tr data-id="{{ t.id }}">
         <td class="token-name">{{ t.name }}</td>
         <td><span class="device-badge {{ t.device_type }}">{{ t.device_type }}</span></td>
-        <td><span class="scope-badge {{ t.scope }}">{{ t.scope }}</span></td>
+        <td>
+          <div class="permission-badges">
+            {% for p in t.effective_permissions|sort %}
+            <span class="scope-badge">{{ p.value }}</span>
+            {% endfor %}
+          </div>
+        </td>
         <td><time datetime="{{ t.created_at }}">{{ t.created_at.strftime('%b %d, %Y') }}</time></td>
         <td>
           {% if t.last_used_at %}
@@ -88,6 +97,112 @@
   <div class="empty-state">
     <p>No tokens yet.</p>
     <p class="muted">Create a token above to connect a device or script.</p>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>One-time links</h2>
+  <p class="muted">
+    Share a secret URL that works exactly once. Optionally get a notification when it's opened.
+  </p>
+  <form id="create-onetime-form" class="token-form" onsubmit="return createOnetimeLink(event)">
+    <div class="form-row">
+      <div class="form-group">
+        <label for="onetime-name">Name</label>
+        <input type="text" id="onetime-name" name="name" placeholder="e.g. Wi-Fi password for Alice" required maxlength="255">
+      </div>
+      <div class="form-group">
+        <label for="onetime-expiry">Expires in (hours)</label>
+        <input type="number" id="onetime-expiry" name="expires_in_hours" value="168" min="1" max="8760" required>
+      </div>
+      <div class="form-group form-action">
+        <button type="submit" class="btn btn-primary">Create link</button>
+      </div>
+    </div>
+    <div class="form-group onetime-notify-toggle">
+      <label class="checkbox-label" for="onetime-notify">
+        <input type="checkbox" id="onetime-notify" name="notify_on_open" onchange="toggleOnetimeNotifyOptions()">
+        Send a low-priority notification when the link is opened
+      </label>
+    </div>
+    <div id="onetime-notify-options" style="display:none;">
+      <div class="form-row">
+        <div class="form-group">
+          <label for="onetime-message">Notification message (optional)</label>
+          <textarea id="onetime-message" name="notify_message" rows="2" placeholder="e.g. Alice opened the link"></textarea>
+        </div>
+        <div class="form-group">
+          <label for="onetime-priority">Notification priority</label>
+          <select id="onetime-priority" name="notify_priority">
+            <option value="low" selected>Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="critical">Critical</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  </form>
+</section>
+
+<div id="new-onetime-display" class="card token-reveal" style="display:none;">
+  <h2>One-time link created</h2>
+  <p class="warning">Copy this URL now — it won't be shown again. It can only be opened once.</p>
+  <div class="token-value-row">
+    <code id="new-onetime-url" class="token-value"></code>
+    <button class="btn btn-small" onclick="copyOnetimeUrl()">Copy</button>
+  </div>
+  <button class="btn btn-ghost" onclick="dismissOnetimeLink()">Done</button>
+</div>
+
+<section class="card">
+  <h2>Your one-time links</h2>
+  {% if links %}
+  <table class="token-table">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Notify on open</th>
+        <th>Status</th>
+        <th>Created</th>
+        <th>Expires</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="onetime-list">
+      {% for l in links %}
+      <tr data-link-id="{{ l.id }}">
+        <td class="token-name">{{ l.name }}</td>
+        <td>
+          {% if l.notify_on_open %}
+          <span class="scope-badge">Yes</span>
+          {% else %}
+          <span class="muted">No</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if l.redeemed_at %}
+          <span class="link-status used">Used</span>
+          {% elif l.expires_at < now %}
+          <span class="link-status expired">Expired</span>
+          {% else %}
+          <span class="link-status active">Active</span>
+          {% endif %}
+        </td>
+        <td><time datetime="{{ l.created_at }}">{{ l.created_at.strftime('%b %d, %Y') }}</time></td>
+        <td><time datetime="{{ l.expires_at }}">{{ l.expires_at.strftime('%b %d, %Y %H:%M') }}</time></td>
+        <td>
+          <button class="btn btn-small btn-danger" data-name="{{ l.name }}" onclick="revokeOnetimeLink('{{ l.id }}', this.dataset.name)">Revoke</button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="empty-state">
+    <p>No one-time links yet.</p>
+    <p class="muted">Create a link above to share a secret that works exactly once.</p>
   </div>
   {% endif %}
 </section>
@@ -182,4 +297,8 @@
 
 {% block scripts %}
 <script src="/static/app.js"></script>
+<script>
+  initPermissionPicker();
+  toggleOnetimeNotifyOptions();
+</script>
 {% endblock %}

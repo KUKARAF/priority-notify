@@ -348,6 +348,106 @@ body {
   color: var(--priority-high, #e0a000);
 }
 
+/* === Permission picker === */
+.picker-wrap { position: relative; }
+
+.permission-dropdown {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 50;
+  margin-top: 0.25rem;
+  list-style: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+}
+
+.permission-option {
+  padding: 0.5rem 0.75rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
+.permission-option:hover { background: var(--surface-hover); }
+
+.permission-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+}
+
+.permission-pills:empty { display: none; }
+
+.permission-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.7rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 9999px;
+  background: var(--bg);
+  border: 1px solid var(--primary);
+  color: var(--text);
+}
+
+.pill-remove {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-muted);
+  font-size: 0.85rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.pill-remove:hover { color: var(--danger); }
+
+.permission-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+/* === One-time links === */
+.onetime-notify-toggle { margin-top: 0.75rem; }
+
+.token-form .checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.token-form .checkbox-label input {
+  width: 1rem;
+  height: 1rem;
+  padding: 0;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+#onetime-notify-options { margin-top: 0.75rem; }
+
+.link-status {
+  font-size: 0.7rem;
+  padding: 0.125rem 0.5rem;
+  border-radius: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  text-transform: capitalize;
+}
+
+.link-status.active { border-color: var(--primary); color: var(--primary); }
+.link-status.used { color: var(--text-muted); }
+.link-status.expired { border-color: var(--medium); color: var(--medium); }
+
 /* === Empty state === */
 .empty-state {
   text-align: center;

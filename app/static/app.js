@@ -132,18 +132,136 @@ async function deleteNotification(id) {
   }
 }
 
+// === Permission picker (create-token form) ===
+
+const DEFAULT_PERMISSIONS = ['write_notifications'];
+let selectedPermissions = new Set(DEFAULT_PERMISSIONS);
+
+function initPermissionPicker() {
+  const input = document.getElementById('token-permissions-input');
+  if (!input) return;
+
+  renderPermissionPills();
+
+  input.addEventListener('input', () => {
+    filterPermissionDropdown(input.value);
+    showPermissionDropdown();
+  });
+  input.addEventListener('focus', () => {
+    filterPermissionDropdown(input.value);
+    showPermissionDropdown();
+  });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      // Add the first matching option instead of submitting the form.
+      e.preventDefault();
+      const first = visiblePermissionOptions()[0];
+      if (first) addPermission(first.dataset.value);
+    } else if (e.key === 'Escape') {
+      hidePermissionDropdown();
+    }
+  });
+
+  document.querySelectorAll('#permission-dropdown .permission-option').forEach(li => {
+    li.addEventListener('click', () => addPermission(li.dataset.value));
+  });
+
+  // Close the dropdown when clicking anywhere outside the picker.
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.permission-picker')) hidePermissionDropdown();
+  });
+}
+
+function visiblePermissionOptions() {
+  return [...document.querySelectorAll('#permission-dropdown .permission-option')]
+    .filter(li => li.style.display !== 'none');
+}
+
+function filterPermissionDropdown(query) {
+  const q = query.toLowerCase().trim();
+  document.querySelectorAll('#permission-dropdown .permission-option').forEach(li => {
+    const matches = !q
+      || li.dataset.value.toLowerCase().includes(q)
+      || li.dataset.label.toLowerCase().includes(q);
+    li.style.display = matches && !selectedPermissions.has(li.dataset.value) ? '' : 'none';
+  });
+}
+
+function showPermissionDropdown() {
+  const dropdown = document.getElementById('permission-dropdown');
+  dropdown.style.display = visiblePermissionOptions().length ? 'block' : 'none';
+}
+
+function hidePermissionDropdown() {
+  document.getElementById('permission-dropdown').style.display = 'none';
+}
+
+function permissionLabel(value) {
+  const li = document.querySelector(`#permission-dropdown .permission-option[data-value="${value}"]`);
+  return li ? li.dataset.label : value;
+}
+
+function addPermission(value) {
+  if (!value || selectedPermissions.has(value)) return;
+  selectedPermissions.add(value);
+  renderPermissionPills();
+  const input = document.getElementById('token-permissions-input');
+  input.value = '';
+  filterPermissionDropdown('');
+  showPermissionDropdown();
+  input.focus();
+}
+
+function removePermission(value) {
+  selectedPermissions.delete(value);
+  renderPermissionPills();
+  filterPermissionDropdown(document.getElementById('token-permissions-input').value);
+}
+
+function resetPermissionPicker() {
+  selectedPermissions = new Set(DEFAULT_PERMISSIONS);
+  renderPermissionPills();
+  const input = document.getElementById('token-permissions-input');
+  if (input) input.value = '';
+  hidePermissionDropdown();
+}
+
+function renderPermissionPills() {
+  const container = document.getElementById('selected-permissions');
+  if (!container) return;
+  container.innerHTML = '';
+  for (const value of selectedPermissions) {
+    const pill = document.createElement('span');
+    pill.className = 'permission-pill';
+
+    const text = document.createElement('span');
+    text.textContent = permissionLabel(value);
+
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'pill-remove';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', `Remove ${permissionLabel(value)}`);
+    remove.addEventListener('click', () => removePermission(value));
+
+    pill.appendChild(text);
+    pill.appendChild(remove);
+    container.appendChild(pill);
+  }
+}
+
 // === Token management ===
 
 async function createToken(e) {
   e.preventDefault();
   const name = document.getElementById('token-name').value;
   const device_type = document.getElementById('token-type').value;
-  const scope = document.getElementById('token-scope').value;
+  const permissions = [...selectedPermissions];
 
   const resp = await fetch('/api/tokens/', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, device_type, scope }),
+    body: JSON.stringify({ name, device_type, permissions }),
   });
 
   if (!resp.ok) {
@@ -154,6 +272,7 @@ async function createToken(e) {
   const data = await resp.json();
   showNewToken(data.token);
   document.getElementById('create-token-form').reset();
+  resetPermissionPicker();
   return false;
 }
 
@@ -198,6 +317,74 @@ async function revokeGrant(id, name) {
   const resp = await fetch(`/api/oauth/grants/${id}`, { method: 'DELETE' });
   if (resp.ok) {
     const row = document.querySelector(`tr[data-grant-id="${id}"]`);
+    if (row) row.remove();
+  }
+}
+
+// === One-time links ===
+
+function toggleOnetimeNotifyOptions() {
+  const checkbox = document.getElementById('onetime-notify');
+  const options = document.getElementById('onetime-notify-options');
+  if (!checkbox || !options) return;
+  options.style.display = checkbox.checked ? 'block' : 'none';
+}
+
+async function createOnetimeLink(e) {
+  e.preventDefault();
+  const name = document.getElementById('onetime-name').value;
+  const expires_in_hours = parseInt(document.getElementById('onetime-expiry').value, 10) || 168;
+  const notify_on_open = document.getElementById('onetime-notify').checked;
+  const notify_message = document.getElementById('onetime-message').value || null;
+  const notify_priority = document.getElementById('onetime-priority').value;
+
+  const body = { name, expires_in_hours, notify_on_open };
+  if (notify_on_open) {
+    body.notify_message = notify_message;
+    body.notify_priority = notify_priority;
+  }
+
+  const resp = await fetch('/api/onetime-links/', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  if (!resp.ok) {
+    alert('Failed to create one-time link');
+    return false;
+  }
+
+  const data = await resp.json();
+  const display = document.getElementById('new-onetime-display');
+  document.getElementById('new-onetime-url').textContent = data.url;
+  display.style.display = 'block';
+  display.scrollIntoView({ behavior: 'smooth' });
+
+  document.getElementById('create-onetime-form').reset();
+  toggleOnetimeNotifyOptions();
+  return false;
+}
+
+function copyOnetimeUrl() {
+  const value = document.getElementById('new-onetime-url').textContent;
+  navigator.clipboard.writeText(value).then(() => {
+    const btn = event.target;
+    btn.textContent = 'Copied!';
+    setTimeout(() => btn.textContent = 'Copy', 2000);
+  });
+}
+
+function dismissOnetimeLink() {
+  document.getElementById('new-onetime-display').style.display = 'none';
+  location.reload();
+}
+
+async function revokeOnetimeLink(id, name) {
+  if (!confirm(`Revoke one-time link "${name}"? The URL will stop working immediately.`)) return;
+  const resp = await fetch(`/api/onetime-links/${id}`, { method: 'DELETE' });
+  if (resp.ok) {
+    const row = document.querySelector(`tr[data-link-id="${id}"]`);
     if (row) row.remove();
   }
 }

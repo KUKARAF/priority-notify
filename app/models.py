@@ -2,7 +2,7 @@ import enum
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, Enum, ForeignKey, Index, String, Text, func
+from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Index, String, Text, func
 from sqlalchemy.dialects.sqlite import JSON
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -35,6 +35,34 @@ class TokenScope(enum.StrEnum):
     read = "read"  # read + mark-as-read
     delete = "delete"  # delete only
     full = "full"  # everything (not recommended)
+
+
+class Permission(enum.StrEnum):
+    read_notifications = "read_notifications"
+    write_notifications = "write_notifications"
+    delete_notifications = "delete_notifications"
+    create_onetime_links = "create_onetime_links"
+    manage_onetime_links = "manage_onetime_links"
+
+
+ALL_PERMISSIONS = frozenset(Permission)
+
+# Legacy coarse scopes map onto granular permissions; used when a token row predates
+# the permissions column (permissions IS NULL) and by the startup backfill.
+SCOPE_PERMISSIONS: dict[TokenScope, frozenset[Permission]] = {
+    TokenScope.read: frozenset({Permission.read_notifications}),
+    TokenScope.write: frozenset({Permission.write_notifications}),
+    TokenScope.delete: frozenset({Permission.delete_notifications}),
+    TokenScope.full: ALL_PERMISSIONS,
+}
+
+PERMISSION_LABELS: dict[Permission, str] = {
+    Permission.read_notifications: "Read notifications (and mark read/archived)",
+    Permission.write_notifications: "Send notifications",
+    Permission.delete_notifications: "Delete notifications",
+    Permission.create_onetime_links: "Create one-time links",
+    Permission.manage_onetime_links: "List and revoke one-time links",
+}
 
 
 class User(Base):
@@ -92,11 +120,20 @@ class ClientToken(Base):
     scope: Mapped[TokenScope] = mapped_column(
         Enum(TokenScope), default=TokenScope.write, server_default="write"
     )
+    # Granular permissions; NULL means legacy row — effective permissions then come from
+    # SCOPE_PERMISSIONS[scope] until the startup backfill fills the column.
+    permissions: Mapped[list[str] | None] = mapped_column(JSON, nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
     expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="tokens")
+
+    @property
+    def effective_permissions(self) -> frozenset[Permission]:
+        if self.permissions is None:
+            return SCOPE_PERMISSIONS[self.scope]
+        return frozenset(Permission(p) for p in self.permissions)
 
 
 class ManagementKey(Base):
@@ -135,6 +172,31 @@ class PushDevice(Base):
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship(back_populates="push_devices")
+
+
+class OneTimeLink(Base):
+    """A secret URL redeemable exactly once via unauthenticated GET /l/{secret}.
+
+    Only the SHA-256 of the secret is stored (see auth.lookup_hash); the full URL is
+    shown once at creation. Redemption claims the row with a conditional UPDATE on
+    redeemed_at IS NULL so concurrent GETs succeed exactly once.
+    """
+
+    __tablename__ = "one_time_links"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    secret_lookup: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    notify_on_open: Mapped[bool] = mapped_column(Boolean, default=False)
+    notify_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    notify_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notify_priority: Mapped[Priority] = mapped_column(Enum(Priority), default=Priority.low)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    redeemed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped["User"] = relationship()
 
 
 class OAuthClient(Base):

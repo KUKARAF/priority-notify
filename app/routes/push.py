@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth import require_scope
 from app.database import get_db
-from app.models import PushDevice, TokenScope, User
+from app.models import Permission, PushDevice, User
 from app.schemas import PushRegister
 
 log = structlog.get_logger()
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/push", tags=["push"])
 @router.post("/register")
 async def register_endpoint(
     payload: PushRegister,
-    user: User = Depends(require_scope(TokenScope.read)),
+    user: User = Depends(require_scope(Permission.read_notifications)),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, str]:
     """Register a UnifiedPush endpoint URL for the caller.

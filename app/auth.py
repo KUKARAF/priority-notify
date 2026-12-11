@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import Settings, get_settings
 from app.database import get_db
-from app.models import ClientToken, ManagementKey, TokenScope, User
+from app.models import ClientToken, ManagementKey, Permission, User
 
 log = structlog.get_logger()
 
@@ -200,7 +200,7 @@ async def get_current_user(
     raise HTTPException(status_code=401, detail="Not authenticated")
 
 
-# --- Token scope enforcement ---
+# --- Token permission enforcement ---
 
 
 @dataclass
@@ -226,12 +226,12 @@ async def get_auth_context(
     raise HTTPException(status_code=401, detail="Not authenticated")
 
 
-def require_scope(*allowed: TokenScope) -> Callable[..., Awaitable[User]]:
+def require_scope(*required: Permission) -> Callable[..., Awaitable[User]]:
     async def dependency(ctx: AuthContext = Depends(get_auth_context)) -> User:
         token = ctx.token
-        if token is not None and token.scope != TokenScope.full and token.scope not in allowed:
+        if token is not None and not set(required) <= token.effective_permissions:
             raise HTTPException(
-                status_code=403, detail="Token scope insufficient for this operation"
+                status_code=403, detail="Token permissions insufficient for this operation"
             )
         return ctx.user
 

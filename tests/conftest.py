@@ -1,5 +1,5 @@
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -73,6 +73,16 @@ async def session_cookie(test_user: User) -> str:
 
     sm = SessionManager(get_settings().SECRET_KEY)
     return sm.create_session(test_user.id)
+
+
+@pytest.fixture(autouse=True)
+def reset_onetime_rate_limit() -> Iterator[None]:
+    """The redemption rate limiter is module-level state; isolate every test from it."""
+    from app.routes import onetime
+
+    onetime._redeem_attempts.clear()
+    yield
+    onetime._redeem_attempts.clear()
 
 
 @pytest.fixture

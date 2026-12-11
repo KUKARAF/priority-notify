@@ -8,9 +8,9 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from app.config import get_settings
-from app.database import engine
+from app.database import backfill_token_permissions, engine
 from app.models import Base
-from app.routes import auth, frontend, mcp, notifications, oauth, push, tokens
+from app.routes import auth, frontend, mcp, notifications, oauth, onetime, push, tokens
 
 settings = get_settings()
 
@@ -35,6 +35,7 @@ templates = Jinja2Templates(directory="app/templates")
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await backfill_token_permissions(conn)
     log.info("database_ready")
     yield
     await engine.dispose()
@@ -60,6 +61,8 @@ app.include_router(auth.router)
 app.include_router(notifications.router)
 app.include_router(notifications.badge_router)
 app.include_router(tokens.router)
+app.include_router(onetime.router)
+app.include_router(onetime.redeem_router)
 app.include_router(push.router)
 app.include_router(oauth.router)
 app.include_router(mcp.router)

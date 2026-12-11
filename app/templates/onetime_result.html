@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>One-time link — priority-notify</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="login-page">
+    <div class="login-card">
+      {% if state == "success" %}
+        <h1>Link opened</h1>
+        <p>This one-time link has been used. You can close this page.</p>
+      {% elif state == "already_used" %}
+        <h1>Link already used</h1>
+        <p>This one-time link has already been opened. You can close this page.</p>
+      {% elif state == "expired" %}
+        <h1>Link expired</h1>
+        <p>This one-time link is no longer valid. You can close this page.</p>
+      {% elif state == "not_found" %}
+        <h1>Link not found</h1>
+        <p>This link does not exist. You can close this page.</p>
+      {% elif state == "rate_limited" %}
+        <h1>Too many attempts</h1>
+        <p>Too many attempts, try again shortly.</p>
+      {% else %}
+        <h1>Link unavailable</h1>
+        <p>This link cannot be opened. You can close this page.</p>
+      {% endif %}
+    </div>
+  </div>
+</body>
+</html>

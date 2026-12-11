@@ -2,7 +2,7 @@
 
 Callers authenticate with a Bearer token: either an OAuth access token from the built-in
 authorization server (interactive sign-in from Claude, ChatGPT, ...) or a regular API
-token, whose scope maps onto the OAuth scopes (see oauth.API_TOKEN_SCOPES). Cookies are
+token, whose permissions map onto the OAuth scopes (see oauth.api_token_scopes). Cookies are
 deliberately ignored, so a browser session can't be ridden cross-site.
 """
 
@@ -25,8 +25,8 @@ from app.database import get_db
 from app.models import Notification, Priority, Status, User
 from app.oauth import (
     ACCESS_TOKEN_PREFIX,
-    API_TOKEN_SCOPES,
     SCOPES,
+    api_token_scopes,
     authenticate_access_token,
     format_scope,
     resource_metadata_url,
@@ -310,7 +310,7 @@ async def _authenticate(request: Request, db: AsyncSession) -> Principal | None:
     user = await db.get(User, ct.user_id)
     if user is None:
         return None
-    return Principal(user=user, scopes=API_TOKEN_SCOPES[ct.scope], via_oauth=False)
+    return Principal(user=user, scopes=api_token_scopes(ct), via_oauth=False)
 
 
 def _challenge(settings: Settings, status_code: int, error: str | None, scope: str) -> JSONResponse:

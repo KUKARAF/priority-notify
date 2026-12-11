@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -8,10 +10,12 @@ from app.auth import get_current_user_from_session
 from app.config import Settings, get_settings
 from app.database import get_db
 from app.models import (
+    PERMISSION_LABELS,
     ClientToken,
     ManagementKey,
     Notification,
     OAuthGrant,
+    OneTimeLink,
     Priority,
     Status,
     User,
@@ -135,6 +139,12 @@ async def tokens_page(
         .order_by(OAuthGrant.created_at.desc())
     )
 
+    links_result = await db.execute(
+        select(OneTimeLink)
+        .where(OneTimeLink.user_id == user.id)
+        .order_by(OneTimeLink.created_at.desc())
+    )
+
     return templates.TemplateResponse(
         request,
         "tokens.html",
@@ -143,6 +153,12 @@ async def tokens_page(
             "tokens": tokens,
             "mgmt_key": mgmt_key,
             "grants": grants_result.scalars().all(),
+            "links": links_result.scalars().all(),
+            "permission_options": [
+                {"value": p.value, "label": label} for p, label in PERMISSION_LABELS.items()
+            ],
+            # Naive UTC to match how timestamps are stored (see DESIGN_onetime.md).
+            "now": datetime.now(UTC).replace(tzinfo=None),
             "mcp_url": resource_url(settings) if settings.MCP_ENABLED else None,
             "active": "tokens",
         },

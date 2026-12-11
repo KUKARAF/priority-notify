@@ -18,6 +18,7 @@ from app.schemas import (
     TokenCreate,
     TokenCreatedResponse,
     TokenResponse,
+    TokenUpdate,
 )
 
 log = structlog.get_logger()
@@ -114,6 +115,10 @@ async def create_token(
         name=payload.name,
         device_type=payload.device_type,
         scope=payload.scope,
+        # NULL keeps the legacy scope mapping in effect until permissions are set.
+        permissions=(
+            [p.value for p in payload.permissions] if payload.permissions is not None else None
+        ),
     )
     db.add(token)
     await db.commit()
@@ -129,6 +134,26 @@ async def create_token(
 
     response = TokenResponse.model_validate(token)
     return TokenCreatedResponse(**response.model_dump(), token=plaintext)
+
+
+@router.patch("/{token_id}", response_model=TokenResponse)
+async def update_token_permissions(
+    token_id: str,
+    payload: TokenUpdate,
+    user: User = Depends(require_session_or_management_key),
+    db: AsyncSession = Depends(get_db),
+) -> TokenResponse:
+    result = await db.execute(
+        select(ClientToken).where(ClientToken.id == token_id, ClientToken.user_id == user.id)
+    )
+    token = result.scalar_one_or_none()
+    if not token:
+        raise HTTPException(status_code=404, detail="Token not found")
+    token.permissions = [p.value for p in payload.permissions]
+    await db.commit()
+    await db.refresh(token)
+    log.info("token_permissions_updated", token_id=token_id, user_id=user.id)
+    return TokenResponse.model_validate(token)
 
 
 @router.delete("/{token_id}", status_code=204)

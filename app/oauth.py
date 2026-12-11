@@ -26,12 +26,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth import lookup_hash
 from app.config import Settings
 from app.models import (
+    ALL_PERMISSIONS,
+    ClientToken,
     OAuthAuthorizationCode,
     OAuthClient,
     OAuthGrant,
     OAuthToken,
     OAuthTokenKind,
-    TokenScope,
+    Permission,
     User,
 )
 
@@ -46,13 +48,29 @@ SCOPES: dict[str, str] = {
     "offline_access": "Stay signed in without asking you again",
 }
 
-# What an API token's scope grants when it's used on the MCP endpoint instead of OAuth.
-API_TOKEN_SCOPES: dict[TokenScope, frozenset[str]] = {
-    TokenScope.read: frozenset({"notifications:read", "user.profile:read"}),
-    TokenScope.write: frozenset({"notifications:write", "user.profile:read"}),
-    TokenScope.delete: frozenset({"notifications:delete", "user.profile:read"}),
-    TokenScope.full: frozenset(SCOPES),
+# Notification permissions map onto MCP scopes; one-time-link permissions map to none.
+_PERMISSION_MCP_SCOPES: dict[Permission, str] = {
+    Permission.read_notifications: "notifications:read",
+    Permission.write_notifications: "notifications:write",
+    Permission.delete_notifications: "notifications:delete",
 }
+
+
+def api_token_scopes(token: ClientToken) -> frozenset[str]:
+    """What an API token's permissions grant when used on the MCP endpoint instead of OAuth.
+
+    The full permission set preserves the legacy `full` behavior (every scope, including
+    offline_access); any lesser set maps permission-by-permission, plus user.profile:read
+    whenever at least one permission is held.
+    """
+    permissions = token.effective_permissions
+    if permissions == ALL_PERMISSIONS:
+        return frozenset(SCOPES)
+    scopes = {_PERMISSION_MCP_SCOPES[p] for p in permissions if p in _PERMISSION_MCP_SCOPES}
+    if permissions:
+        scopes.add("user.profile:read")
+    return frozenset(scopes)
+
 
 ACCESS_TOKEN_PREFIX = "pn_at_"
 REFRESH_TOKEN_PREFIX = "pn_rt_"
