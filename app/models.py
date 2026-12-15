@@ -43,6 +43,7 @@ class Permission(enum.StrEnum):
     delete_notifications = "delete_notifications"
     create_onetime_links = "create_onetime_links"
     manage_onetime_links = "manage_onetime_links"
+    rw_produce = "rw_produce"  # read and write urgent shopping products
 
 
 ALL_PERMISSIONS = frozenset(Permission)
@@ -62,6 +63,7 @@ PERMISSION_LABELS: dict[Permission, str] = {
     Permission.delete_notifications: "Delete notifications",
     Permission.create_onetime_links: "Create one-time links",
     Permission.manage_onetime_links: "List and revoke one-time links",
+    Permission.rw_produce: "RW produce (urgent shopping products)",
 }
 
 
@@ -203,6 +205,24 @@ class OneTimeLink(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship()
+
+
+class UrgentProduct(Base):
+    """A KitchenOwl product marked urgent; the row's existence is the urgent state.
+
+    Keyed by KitchenOwl's own household and item ids, so renaming a product keeps it urgent.
+    Names and category are copies for clients that don't talk to KitchenOwl (the wall panel).
+    """
+
+    __tablename__ = "urgent_products"
+
+    user_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id"), primary_key=True)
+    household_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    item_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    name: Mapped[str] = mapped_column(String(255))
+    category_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    category_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now())
 
 
 class OAuthClient(Base):

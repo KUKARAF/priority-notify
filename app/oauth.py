@@ -56,6 +56,11 @@ _PERMISSION_MCP_SCOPES: dict[Permission, str] = {
 }
 
 
+# Permissions unrelated to MCP must not decide whether a token counts as full: `full` tokens
+# store their permission list, so ones created before rw_produce existed lack it.
+_MCP_FULL_PERMISSIONS = ALL_PERMISSIONS - {Permission.rw_produce}
+
+
 def api_token_scopes(token: ClientToken) -> frozenset[str]:
     """What an API token's permissions grant when used on the MCP endpoint instead of OAuth.
 
@@ -64,7 +69,7 @@ def api_token_scopes(token: ClientToken) -> frozenset[str]:
     whenever at least one permission is held.
     """
     permissions = token.effective_permissions
-    if permissions == ALL_PERMISSIONS:
+    if permissions >= _MCP_FULL_PERMISSIONS:
         return frozenset(SCOPES)
     scopes = {_PERMISSION_MCP_SCOPES[p] for p in permissions if p in _PERMISSION_MCP_SCOPES}
     if permissions:

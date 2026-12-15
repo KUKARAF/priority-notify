@@ -41,6 +41,18 @@ curl -X POST http://localhost:8000/api/notifications/ \
 
 The `priority` field accepts `low`, `medium`, `high`, or `critical`. The `message` and `source` fields are optional.
 
+## Urgent shopping products
+
+The [KitchenOwl fork](https://github.com/KUKARAF/kitchenowl) marks products as urgent here, and other displays read them back. Tokens need the **RW produce** (`rw_produce`) permission. Products belong to the account that owns the token, so a household's devices should all use tokens from one account.
+
+| Request | Effect |
+|---|---|
+| `GET /api/produce/urgent?household_id=1` | `{"categories": [...], "items": [...]}`; the filter is optional |
+| `POST /api/produce/urgent` | Mark urgent, or refresh the stored name and category: `{"household_id": 1, "item_id": 17, "name": "Milk", "category_id": 4, "category_name": "Dairy"}` |
+| `DELETE /api/produce/urgent/{household_id}/{item_id}` | Clear; 204 even if it wasn't urgent |
+
+`categories` lists only categories that contain an urgent product. Products without a category are grouped under `id: null`.
+
 ## MCP Server (Claude, ChatGPT, …)
 
 priority-notify serves an MCP endpoint at `https://<host>/api/mcp`, so AI assistants can read, triage and send your notifications. Sign-in works like [Grist's](https://support.getgrist.com/mcp/). The server runs its own OAuth 2.1 authorization server (PKCE required). Assistants register themselves with a Client ID Metadata Document (CIMD), you sign in through Authentik, and you pick their permissions on a consent screen.

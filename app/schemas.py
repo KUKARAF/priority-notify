@@ -40,6 +40,35 @@ class NotificationResponse(BaseModel):
     metadata: dict | None = Field(default=None, alias="metadata_")  # type: ignore[type-arg]
 
 
+# --- Urgent products ---
+
+
+class UrgentProductMark(BaseModel):
+    household_id: int
+    item_id: int
+    name: str = Field(min_length=1, max_length=255)
+    category_id: int | None = None
+    category_name: str | None = Field(default=None, max_length=255)
+
+
+class UrgentProductResponse(UrgentProductMark):
+    model_config = {"from_attributes": True}
+
+    created_at: datetime
+
+
+class UrgentCategory(BaseModel):
+    household_id: int
+    id: int | None
+    name: str | None
+    count: int
+
+
+class UrgentProductsResponse(BaseModel):
+    categories: list[UrgentCategory]
+    items: list[UrgentProductResponse]
+
+
 # --- Tokens ---
 
 
